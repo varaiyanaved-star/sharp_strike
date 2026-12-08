@@ -86,7 +86,7 @@ canvas{display:block;width:100%;height:100%}
 'use strict';
 const $ = id => document.getElementById(id);
 const canvas = $('c');
-const gl = canvas.getContext('webgl', {antialias:false, powerPreference:'high-performance'});
+const gl = canvas.getContext('webgl', {antialias:true, powerPreference:'high-performance'});
 if (!gl) { $('sub').textContent = 'Sorry, this browser does not support WebGL.'; $('play').disabled = true; throw new Error('no webgl'); }
 
 /* ---------- renderer ---------- */
@@ -94,17 +94,25 @@ function shader(type, src){const s=gl.createShader(type);gl.shaderSource(s,src);
 const prog = gl.createProgram();
 gl.attachShader(prog, shader(gl.VERTEX_SHADER,`
 attribute vec3 p, n;
-uniform mat4 vp, m; uniform vec3 col; uniform float fog;
+uniform mat4 vp, m; uniform vec3 col, cam; uniform float fog, bevel, shine;
 varying vec3 vc;
 void main(){
-  vec4 w=m*vec4(p,1.0);
+  vec3 size=vec3(length(m[0].xyz),length(m[1].xyz),length(m[2].xyz));
+  vec3 q=p, nn=n/(size*size);
+  if(bevel>0.0){ // rounded box: same corner radius whatever the box size
+    float r=min(bevel,0.45*min(size.x,min(size.y,size.z)));
+    q=p+(n-sign(p))*r/size; nn=n/size;
+  }
+  vec4 w=m*vec4(q,1.0);
   gl_Position=vp*w;
-  vec3 sq=vec3(dot(m[0].xyz,m[0].xyz),dot(m[1].xyz,m[1].xyz),dot(m[2].xyz,m[2].xyz));
-  vec3 N=normalize(mat3(m[0].xyz,m[1].xyz,m[2].xyz)*(n/sq));
+  vec3 N=normalize(mat3(m[0].xyz,m[1].xyz,m[2].xyz)*nn);
   float sun=max(dot(N,vec3(0.42,0.80,0.43)),0.0);
   vec3 amb=mix(vec3(0.30,0.27,0.24),vec3(0.50,0.56,0.66),N.y*0.5+0.5);
   float f=clamp(gl_Position.w*fog,0.0,1.0);
-  vc=mix(col*(amb+sun*vec3(0.75,0.70,0.60)), vec3(0.55,0.72,0.9), f);
+  vec3 V=normalize(cam-w.xyz);
+  float gloss=pow(max(dot(N,normalize(V+vec3(0.42,0.80,0.43))),0.0),18.0)*shine;
+  float rim=pow(1.0-max(dot(N,V),0.0),3.0)*shine*0.5;
+  vc=mix(col*(amb+sun*vec3(0.75,0.70,0.60))+gloss+rim*vec3(0.5,0.6,0.75), vec3(0.55,0.72,0.9), f);
 }`));
 gl.attachShader(prog, shader(gl.FRAGMENT_SHADER,`precision mediump float; varying vec3 vc; void main(){gl_FragColor=vec4(vc,1.0);}`));
 gl.linkProgram(prog); gl.useProgram(prog);
@@ -121,28 +129,44 @@ const CUBE=shape(()=>{
     quad(v(-.5,-.5),v(.5,-.5),v(.5,.5),v(-.5,.5),n,n,n,n);
   }
 });
-const CYL=shape(()=>{ // round barrel with closed ends
-  for(let i=0;i<12;i++){
-    const a=i/12*Math.PI*2,b=(i+1)/12*Math.PI*2;
-    const n=t=>[Math.cos(t),0,Math.sin(t)], v=(t,y)=>[Math.cos(t)*.5,y,Math.sin(t)*.5];
-    quad(v(a,-.5),v(b,-.5),v(b,.5),v(a,.5),n(a),n(b),n(b),n(a));
-    for(const y of [-.5,.5]){const u=[0,y*2,0];put([0,y,0],u);put(v(a,y),u);put(v(b,y),u);}
+function cylinder(seg,top){
+  return shape(()=>{
+    for(let i=0;i<seg;i++){
+      const a=i/seg*Math.PI*2,b=(i+1)/seg*Math.PI*2;
+      const n=t=>[Math.cos(t),(.5-top)*.9,Math.sin(t)], v=(t,y,r)=>[Math.cos(t)*r,y,Math.sin(t)*r];
+      quad(v(a,-.5,.5),v(b,-.5,.5),v(b,.5,top),v(a,.5,top),n(a),n(b),n(b),n(a));
+      for(const [y,r] of [[-.5,.5],[.5,top]]){const u=[0,y*2,0];put([0,y,0],u);put(v(a,y,r),u);put(v(b,y,r),u);}
+    }
+  });
+}
+function sphere(lon,lat){
+  return shape(()=>{
+    const at=(i,j)=>{const a=i/lon*Math.PI*2,b=j/lat*Math.PI;return [Math.sin(b)*Math.cos(a),Math.cos(b),Math.sin(b)*Math.sin(a)];};
+    const h=v=>[v[0]/2,v[1]/2,v[2]/2];
+    for(let i=0;i<lon;i++)for(let j=0;j<lat;j++){
+      const a=at(i,j),b=at(i+1,j),c=at(i+1,j+1),d=at(i,j+1);
+      quad(h(a),h(b),h(c),h(d),a,b,c,d);
+    }
+  });
+}
+const CYL=cylinder(18,.5), BALL=sphere(18,12), TUBE=cylinder(16,.39), BALL_LOW=sphere(8,6), TUBE_LOW=cylinder(7,.39);
+// box with rounded edges: n is the surface direction, p marks which corner it belongs to
+const ROUND=shape(()=>{
+  const STEP=3, lon=[], lat=[];
+  for(let q=0;q<4;q++)for(let i=0;i<=STEP;i++){
+    const a=(q+i/STEP)*Math.PI/2, mid=(q+.5)*Math.PI/2;
+    lon.push([Math.cos(a),Math.sin(a),Math.sign(Math.cos(mid)),Math.sign(Math.sin(mid))]);
   }
-});
-const BALL=shape(()=>{
-  const at=(i,j)=>{const a=i/12*Math.PI*2,b=j/8*Math.PI;return [Math.sin(b)*Math.cos(a),Math.cos(b),Math.sin(b)*Math.sin(a)];};
-  const h=v=>[v[0]/2,v[1]/2,v[2]/2];
-  for(let i=0;i<12;i++)for(let j=0;j<8;j++){
-    const a=at(i,j),b=at(i+1,j),c=at(i+1,j+1),d=at(i,j+1);
-    quad(h(a),h(b),h(c),h(d),a,b,c,d);
+  for(let h=0;h<2;h++)for(let i=0;i<=STEP;i++)lat.push([(h+i/STEP)*Math.PI/2,h?-1:1]);
+  const v=(o,t)=>({n:[Math.sin(t[0])*o[0],Math.cos(t[0]),Math.sin(t[0])*o[1]],p:[o[2]/2,t[1]/2,o[3]/2]});
+  for(let i=0;i<lon.length;i++){
+    const a=lon[i], b=lon[(i+1)%lon.length];
+    for(let j=0;j<lat.length-1;j++){
+      const A=v(a,lat[j]),B=v(b,lat[j]),C=v(b,lat[j+1]),D=v(a,lat[j+1]);
+      quad(A.p,B.p,C.p,D.p,A.n,B.n,C.n,D.n);
+    }
   }
-});
-const TUBE=shape(()=>{ // narrower at the top, like an arm or leg
-  for(let i=0;i<10;i++){
-    const a=i/10*Math.PI*2,b=(i+1)/10*Math.PI*2;
-    const n=t=>[Math.cos(t),.1,Math.sin(t)], v=(t,y,r)=>[Math.cos(t)*r,y,Math.sin(t)*r];
-    quad(v(a,-.5,.5),v(b,-.5,.5),v(b,.5,.39),v(a,.5,.39),n(a),n(b),n(b),n(a));
-  }
+  for(const y of [1,-1]){const u=[0,y,0];quad([.5,y/2,.5],[-.5,y/2,.5],[-.5,y/2,-.5],[.5,y/2,-.5],u,u,u,u);}
 });
 const ROOF=shape(()=>{ // triangular prism
   const a=[-.5,0,-.5],b=[.5,0,-.5],c=[.5,0,.5],d=[-.5,0,.5],e=[-.5,1,0],f=[.5,1,0];
@@ -155,11 +179,11 @@ gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
 const aP=gl.getAttribLocation(prog,'p'), aN=gl.getAttribLocation(prog,'n');
 gl.enableVertexAttribArray(aP); gl.vertexAttribPointer(aP,3,gl.FLOAT,false,24,0);
 gl.enableVertexAttribArray(aN); gl.vertexAttribPointer(aN,3,gl.FLOAT,false,24,12);
-const U={}; for(const n of ['vp','m','col','fog']) U[n]=gl.getUniformLocation(prog,n);
+const U={}; for(const n of ['vp','m','col','fog','cam','bevel','shine']) U[n]=gl.getUniformLocation(prog,n);
 gl.enable(gl.DEPTH_TEST);
 
 const M=new Float32Array(16);
-function draw(mesh,mat,col){gl.uniformMatrix4fv(U.m,false,mat);gl.uniform3fv(U.col,col);gl.drawArrays(gl.TRIANGLES,mesh.first,mesh.count);}
+function draw(mesh,mat,col,bevel){gl.uniform1f(U.bevel,bevel||0);gl.uniformMatrix4fv(U.m,false,mat);gl.uniform3fv(U.col,col);gl.drawArrays(gl.TRIANGLES,mesh.first,mesh.count);}
 function box(x,y,z,w,h,d,col){M.fill(0);M[0]=w;M[5]=h;M[10]=d;M[12]=x;M[13]=y;M[14]=z;M[15]=1;draw(CUBE,M,col);}
 function mul(a,b){const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o;}
 function persp(fov,asp){const f=1/Math.tan(fov/2),n=.05,F=200;return new Float32Array([f/asp,0,0,0, 0,f,0,0, 0,0,(F+n)/(n-F),-1, 0,0,2*F*n/(n-F),0]);}
@@ -598,17 +622,24 @@ function update(dt){
 const SKIN=[.78,.56,.43], SHIRT=[.30,.34,.20], PANTS=[.24,.25,.19], GUN=[.13,.13,.15],
       VEST=[.13,.15,.11], BOOT=[.10,.08,.06], HELMET=[.22,.26,.15], EYE=[.04,.03,.03], BAND=[.75,.08,.06];
 let root; // position and rotation of the soldier being drawn
-function part(mesh,x,y,z,w,h,d,col){draw(mesh,mul(root,new Float32Array([w,0,0,0, 0,h,0,0, 0,0,d,0, x,y,z,1])),col);}
+let far=false; // far-away players use fewer triangles to avoid lag
+function part(mesh,x,y,z,w,h,d,col){
+  let bev=0;
+  if(mesh===CUBE&&!far){mesh=ROUND;bev=.045;}
+  else if(far){if(mesh===BALL)mesh=BALL_LOW;else if(mesh===TUBE)mesh=TUBE_LOW;}
+  draw(mesh,mul(root,new Float32Array([w,0,0,0, 0,h,0,0, 0,0,d,0, x,y,z,1])),col,bev);
+}
 function limb(a,b,r,col){ // tapered tube from point a to point b, rounded at the joint
   let yx=b[0]-a[0], yy=b[1]-a[1], yz=b[2]-a[2];
   const L=Math.hypot(yx,yy,yz); yx/=L; yy/=L; yz/=L;
   const k=Math.hypot(yx,yy)||1, xx=yy/k, xy=-yx/k;
   const zx=xy*yz, zy=-xx*yz, zz=xx*yy-xy*yx, w=r*2;
-  draw(TUBE,mul(root,new Float32Array([xx*w,xy*w,0,0, yx*L,yy*L,yz*L,0, zx*w,zy*w,zz*w,0,
+  draw(far?TUBE_LOW:TUBE,mul(root,new Float32Array([xx*w,xy*w,0,0, yx*L,yy*L,yz*L,0, zx*w,zy*w,zz*w,0,
     (a[0]+b[0])/2,(a[1]+b[1])/2,(a[2]+b[2])/2,1])),col);
   part(BALL,a[0],a[1],a[2],w,w,w,col);
 }
 function soldier(b){
+  far=Math.hypot(b.x-P.x,b.z-P.z)>14;
   const c=Math.cos(b.yaw), s=Math.sin(b.yaw);
   const f=Math.min(1,(b.fall||0)*2.2), tip=b.fall?f*f*1.52:(b.slide?.9:0), ct=Math.cos(tip), st=Math.sin(tip);
   const turn=new Float32Array([c,0,-s,0, 0,1,0,0, s,0,c,0, b.x,(b.y||0)+f*.14-(b.slide&&!b.fall?.15:0),b.z,1]);
@@ -633,6 +664,9 @@ function soldier(b){
   part(CUBE,0,1.27+y,-.02,.33,.34,.27,VEST);
   for(const x of [-.1,0,.1]) part(CUBE,x,1.16+y,-.17,.085,.11,.05,HELMET);
   part(CUBE,0,1.29+y,.18,.28,.34,.13,HELMET);
+  for(const x of [-.19,.19]) part(BALL,x,1.43+y,0,.2,.17,.2,SHIRT);
+  part(BALL,0,1.455+y,0,.2,.1,.19,VEST);
+  for(const x of [-.115,.115]) part(BALL,x,1.665+y,.0,.04,.07,.05,SKIN);
   // neck, head, face, helmet
   limb([0,1.45+y,0],[0,1.58+y,-.01],.07,SKIN);
   part(BALL,0,1.66+y,-.01,.23,.27,.24,SKIN);
@@ -656,7 +690,7 @@ function soldier(b){
   part(CUBE,.11,1.27+y,-.36,.07,.11,.42,GUN);
   part(CUBE,.11,1.25+y,-.09,.055,.12,.18,BOOT);
   part(CUBE,.11,1.15+y,-.38,.045,.17,.08,GUN);
-  part(CUBE,.11,1.29+y,-.70,.03,.03,.30,GUN);
+  draw(far?TUBE_LOW:CYL,mul(root,new Float32Array([.036,0,0,0, 0,0,-.32,0, 0,.036,0,0, .11,1.29+y,-.71,1])),GUN);
   part(CUBE,.11,1.35+y,-.38,.025,.05,.12,GUN);
 }
 function shadow(x,z){M.fill(0);M[0]=M[10]=.75;M[5]=.012;M[12]=x;M[13]=.006;M[14]=z;M[15]=1;draw(BALL,M,[.2,.27,.17]);}
@@ -665,7 +699,7 @@ function render(){
   const asp=canvas.width/canvas.height;
   const proj=persp(aiming?GUNS[gun].fov:1.3,asp);
   gl.uniformMatrix4fv(U.vp,false,mul(proj,viewM(P.x,P.y+P.eye,P.z,P.yaw,P.pit)));
-  gl.uniform1f(U.fog,.008);
+  gl.uniform1f(U.fog,.008); gl.uniform3f(U.cam,P.x,P.y+P.eye,P.z); gl.uniform1f(U.shine,.07);
   box(0,-.5,0,60,1,60,[.37,.45,.28]);
   const shapes={box:CUBE,ball:BALL,cyl:CYL,roof:ROOF};
   for(const p of props)draw(shapes[p[0]],p[1],p[2]);
@@ -684,6 +718,7 @@ function render(){
   if(!(aiming&&gun===3)){
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.uniformMatrix4fv(U.vp,false,persp(1.1,asp)); gl.uniform1f(U.fog,0);
+    gl.uniform3f(U.cam,0,0,0); gl.uniform1f(U.shine,.32);
     drawViewGun(asp);
   }
 }
@@ -692,7 +727,7 @@ const STEEL=[.34,.35,.38], DARK=[.07,.07,.08], POLY=[.17,.18,.20], WOOD=[.42,.23
 // gun pieces: position is relative to the gun, barrel points away from you (-z)
 function blk(x,y,z,w,h,d,col,tilt){
   const c=Math.cos(tilt||0), s=Math.sin(tilt||0);
-  draw(CUBE,mul(root,new Float32Array([w,0,0,0, 0,c*h,s*h,0, 0,-s*d,c*d,0, x,y,z,1])),col);
+  draw(ROUND,mul(root,new Float32Array([w,0,0,0, 0,c*h,s*h,0, 0,-s*d,c*d,0, x,y,z,1])),col,.028);
 }
 function rod(x,y,z,r,len,col){draw(CYL,mul(root,new Float32Array([r*2,0,0,0, 0,0,-len,0, 0,r*2,0,0, x,y,z,1])),col);}
 const MODELS=[
@@ -741,7 +776,7 @@ const MODELS=[
     return {tip:-.91, front:[0,-.06,-.27]};
   },
   ()=>{ // pistol
-    blk(0,.02,-.05,.062,.07,.28,STEEL); for(let i=0;i<4;i++)blk(0,.02,.03+i*.017,.067,.055,.007,DARK);
+    blk(0,.02,-.05,.062,.07,.28,STEEL); for(let i=0;i<4;i++)for(const x of [-.031,.031])blk(x,.02,.02+i*.017,.004,.05,.007,DARK);
     blk(0,-.03,-.04,.056,.035,.25,POLY); rod(0,.025,-.20,.016,.03,DARK);
     blk(0,-.125,.06,.055,.17,.08,POLY,-.22); blk(0,-.215,.082,.062,.02,.092,DARK,-.22);
     blk(0,-.085,-.025,.012,.012,.08,DARK); blk(0,-.065,-.065,.012,.045,.012,DARK); blk(0,-.065,.008,.01,.04,.012,DARK,.3);
@@ -758,11 +793,15 @@ function drawViewGun(asp){
   const m=MODELS[gun](), g=GRIP[gun];
   // right arm and hand
   limb([.22,-.40,.50],[.015,g[0]-.01,g[1]+.02],.062,SHIRT);
-  part(BALL,0,g[0],g[1],.10,.11,.10,SKIN);
+  far=false;
+  part(BALL,.008,g[0],g[1]+.012,.095,.115,.095,SKIN);
+  for(let i=0;i<4;i++){const fy=g[0]+.034-i*.027; limb([.045,fy,g[1]],[-.025,fy-.006,g[1]-.048],.0135,SKIN);}
+  limb([-.035,g[0]+.035,g[1]+.03],[-.045,g[0]+.05,g[1]-.04],.016,SKIN);
   // left hand: under the front of long guns, wrapped round the pistol grip
   const f=m.front||[-.02,g[0]-.02,g[1]-.02];
   limb([-.34,-.40,.34],[f[0]-.03,f[1]-.03,f[2]+.02],.058,SHIRT);
-  part(BALL,f[0],f[1]-.015,f[2],.10,.08,.12,SKIN);
+  part(BALL,f[0]-.012,f[1]-.028,f[2],.095,.07,.13,SKIN);
+  for(let i=0;i<4;i++){const fz=f[2]+.042-i*.029; limb([f[0]-.01,f[1]-.04,fz],[f[0]+.05,f[1]+.002,fz-.006],.0135,SKIN);}
   if(P.kick>.6){
     part(BALL,0,.02,m.tip-.05,.11,.11,.14,[1,.75,.15]);
     part(BALL,0,.02,m.tip-.07,.05,.05,.22,[1,.95,.6]);
