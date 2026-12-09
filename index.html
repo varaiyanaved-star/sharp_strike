@@ -341,8 +341,9 @@ function viewM(x,y,z,yaw,pit){
   const t=new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, -x,-y,-z,1]);
   return mul(rx,mul(ry,t));
 }
+let renderScale=1, slowTime=0;
 function resize(){
-  const r=Math.min(devicePixelRatio||1, hq?1.5:1); // capped resolution = less lag
+  const r=Math.min(devicePixelRatio||1, hq?1.25:1)*renderScale; // capped resolution = less lag
   canvas.width=innerWidth*r|0; canvas.height=innerHeight*r|0;
   gl.viewport(0,0,canvas.width,canvas.height);
 }
@@ -530,21 +531,48 @@ function impact(o,d){
   }
   return {p,n,t:best};
 }
+// bullet holes are kept as ready-made triangles and drawn all together, so they cannot cause lag
+const SIDES=8, MARK_FLOATS=SIDES*3*6;
+const rimData=new Float32Array(MAX_MARKS*MARK_FLOATS), holeData=new Float32Array(MAX_MARKS*MARK_FLOATS);
+const rimBuf=gl.createBuffer(), holeBuf=gl.createBuffer();
+let marksDirty=true, marksBuilt=null;
 // flat disc lying on the surface
 function disc(p,n,r,lift){
   const u=Math.abs(n[1])>.9?[1,0,0]:[n[2],0,-n[0]];
   const v=[u[1]*n[2]-u[2]*n[1], u[2]*n[0]-u[0]*n[2], u[0]*n[1]-u[1]*n[0]];
-  const w=r*2;
-  return new Float32Array([u[0]*w,u[1]*w,u[2]*w,0, n[0]*.004,n[1]*.004,n[2]*.004,0, v[0]*w,v[1]*w,v[2]*w,0,
-    p[0]+n[0]*lift,p[1]+n[1]*lift,p[2]+n[2]*lift,1]);
+  const c=[p[0]+n[0]*lift,p[1]+n[1]*lift,p[2]+n[2]*lift], out=new Float32Array(MARK_FLOATS);
+  let k=0;
+  const put_=(a,b)=>{for(let i=0;i<3;i++)out[k+i]=c[i]+u[i]*a+v[i]*b; out[k+3]=n[0];out[k+4]=n[1];out[k+5]=n[2]; k+=6;};
+  for(let i=0;i<SIDES;i++){
+    const a=i/SIDES*Math.PI*2, b=(i+1)/SIDES*Math.PI*2;
+    put_(0,0); put_(Math.cos(a)*r,Math.sin(a)*r); put_(Math.cos(b)*r,Math.sin(b)*r);
+  }
+  return out;
 }
 function addMark(p,n){
   if(n[1]>.9&&Math.abs(p[1])<.02)p=[p[0],.035,p[2]];
   const r=.035+Math.random()*.012;
-  marksList.push([disc(p,n,r*1.9,.004),disc(p,n,r,.009)]);
+  marksList.push([disc(p,n,r*1.9,.005),disc(p,n,r,.01)]);
   if(marksList.length>MAX_MARKS)marksList.shift();
-  for(let i=0;i<5;i++)dust.push({x:p[0],y:p[1],z:p[2],vx:n[0]*2+(Math.random()-.5)*2,vy:n[1]*2+Math.random()*1.5,vz:n[2]*2+(Math.random()-.5)*2,t:.25+Math.random()*.15});
-  if(dust.length>80)dust.splice(0,dust.length-80);
+  marksDirty=true;
+  for(let i=0;i<2;i++)dust.push({x:p[0],y:p[1],z:p[2],vx:n[0]*2+(Math.random()-.5)*2,vy:n[1]*2+Math.random()*1.5,vz:n[2]*2+(Math.random()-.5)*2,t:.2+Math.random()*.12});
+  if(dust.length>40)dust.splice(0,dust.length-40);
+}
+const IDENTITY=new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]);
+function drawMarks(){
+  if(!marksList.length)return;
+  if(marksDirty||marksBuilt!==marksList){
+    marksList.forEach((m,i)=>{rimData.set(m[0],i*MARK_FLOATS);holeData.set(m[1],i*MARK_FLOATS);});
+    gl.bindBuffer(gl.ARRAY_BUFFER,rimBuf); gl.bufferData(gl.ARRAY_BUFFER,rimData,gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER,holeBuf); gl.bufferData(gl.ARRAY_BUFFER,holeData,gl.DYNAMIC_DRAW);
+    marksDirty=false; marksBuilt=marksList;
+  }
+  const use=buf=>{gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.vertexAttribPointer(aP,3,gl.FLOAT,false,24,0);gl.vertexAttribPointer(aN,3,gl.FLOAT,false,24,12);};
+  gl.uniform1f(U.bevel,0); gl.uniformMatrix4fv(U.m,false,IDENTITY);
+  for(const [buf,col] of [[rimBuf,[.22,.19,.16]],[holeBuf,[.03,.025,.02]]]){
+    use(buf); gl.uniform3fv(U.col,col); gl.drawArrays(gl.TRIANGLES,0,marksList.length*SIDES*3);
+  }
+  use(shapeBuf);
 }
 
 function hits(x,y,z,r,h){
@@ -956,6 +984,11 @@ function update(dt){
     const edge=innerWidth*.1;
     if(mouseX<edge)P.yaw+=2.2*sens*dt; else if(mouseX>innerWidth-edge)P.yaw-=2.2*sens*dt;
   }
+  // arrow keys turn too (handy when a laptop touchpad is blocked while you press keys)
+  if(running){
+    if(keys.turnL&&!actionFor('ArrowLeft'))P.yaw+=2.4*sens*dt;
+    if(keys.turnR&&!actionFor('ArrowRight'))P.yaw-=2.4*sens*dt;
+  }
   const alive=!net||net.dead<=0, px=P.x, pz=P.z;
   if(alive){ if(firing&&running)shoot(); movePlayer(dt); }
   else { net.dead-=dt; if(net.dead<=0)respawn(); }
@@ -1107,7 +1140,7 @@ function render(){
     M.fill(0);M[0]=w*k;M[5]=.01;M[10]=d*k;M[12]=(s.min[0]+s.max[0])/2;M[13]=.04;M[14]=(s.min[2]+s.max[2])/2;M[15]=1;
     draw(BALL_LOW,M,[.12,.14,.11]);
   }
-  for(const m of marksList){draw(CYL,m[0],[.22,.19,.16]);draw(CYL,m[1],[.03,.025,.02]);}
+  drawMarks();
   for(const q of dust)box(q.x,q.y,q.z,.035,.035,.035,[.72,.66,.55]);
   for(const b of bots){shadow(b.x,b.z,b.y);soldier(b);}
   for(const b of corpses) soldier(b);
@@ -1248,6 +1281,9 @@ function loop(now){
   frames++; ft+=dt; if(ft>=.5){fps=Math.round(frames/ft);frames=0;ft=0;}
   if(!running&&!(net&&net.ready&&!over))return; // online games keep going while the menu is open
   update(dt); render();
+  // automatic anti-lag: lower the sharpness if FPS stays under 35
+  slowTime=fps>0&&fps<35?slowTime+dt:0;
+  if(slowTime>2&&renderScale>.55){renderScale=Math.max(.55,renderScale-.15);slowTime=0;resize();}
   const h=net?`Players ${bots.length+1}<br>Kills ${net.k} / ${WIN}<br>FPS ${fps}`:`Wave ${wave} · Enemies ${bots.length}<br>Score ${score} · Best ${Math.max(best,score)}<br>FPS ${fps}`;
   const bt=net?boardText():''; if($('board').textContent!==bt)$('board').textContent=bt;
   if(h!==shown){$('info').innerHTML=h;shown=h;} // only touch the page when text changes
@@ -1259,16 +1295,16 @@ function loop(now){
   $('scope').style.display=aiming&&gun===3?'block':'none';
 }
 /* ---------- sounds ---------- */
-let noiseBuf=null;
+let noiseBuf=null, voices=0;
 function noise(dur,freq,vol,pan,type){
-  if(!ac||vol<=.004)return;
+  if(!ac||vol<=.004||voices>=8)return;
   if(!noiseBuf){noiseBuf=ac.createBuffer(1,ac.sampleRate,ac.sampleRate);const d=noiseBuf.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;}
   const src=ac.createBufferSource(), f=ac.createBiquadFilter(), g=ac.createGain(), t=ac.currentTime;
   src.buffer=noiseBuf; f.type=type||'lowpass'; f.frequency.setValueAtTime(freq,t); f.frequency.exponentialRampToValueAtTime(Math.max(60,freq*.25),t+dur);
   g.gain.setValueAtTime(vol,t); g.gain.exponentialRampToValueAtTime(.001,t+dur);
   src.connect(f); f.connect(g);
   if(ac.createStereoPanner){const p=ac.createStereoPanner();p.pan.value=pan||0;g.connect(p);p.connect(ac.destination);}else g.connect(ac.destination);
-  src.start(t,Math.random()*.4); src.stop(t+dur);
+  voices++; src.onended=()=>{voices--;}; src.start(t,Math.random()*.4); src.stop(t+dur);
 }
 // volume and left/right position of a sound at (x,z)
 function spot(x,z,range){
@@ -1635,10 +1671,12 @@ addEventListener('keydown',e=>{
   if(waiting){e.preventDefault();assign(e.code);return;}
   if(e.target.tagName==='INPUT')return;
   if(e.code==='Escape'){if(editing)stopEdit();pause();return;}
+  if(e.code==='ArrowLeft')keys.turnL=true;
+  if(e.code==='ArrowRight')keys.turnR=true;
   const act=actionFor(e.code);
   if(act){if(running)e.preventDefault();press(act,e.repeat);}
 });
-addEventListener('keyup',e=>{const act=actionFor(e.code);if(act)release(act);});
+addEventListener('keyup',e=>{if(e.code==='ArrowLeft')keys.turnL=false;if(e.code==='ArrowRight')keys.turnR=false;const act=actionFor(e.code);if(act)release(act);});
 addEventListener('mousedown',e=>{
   if(waiting&&e.button<3){e.preventDefault();assign('Mouse'+e.button);return;}
   if(isTouch||!running||e.target!==canvas)return;
@@ -1661,12 +1699,17 @@ function look(dx,dy,s){
   const k=s*sens*(aiming?GUNS[gun].fov/1.3:1);
   P.yaw-=dx*k; P.pit=Math.max(-1.5,Math.min(1.5,P.pit-dy*k));
 }
+let lastTouch=-1e9;
+addEventListener('touchstart',()=>lastTouch=performance.now(),{passive:true});
 addEventListener('mousemove',e=>{
-  if(isTouch)return;
+  if(performance.now()-lastTouch<800)return; // a finger tap, not a real mouse
   mouseX=e.clientX;
   if(Math.abs(e.movementX)>400||Math.abs(e.movementY)>400)return; // skip sudden browser glitch jumps
   look(e.movementX,e.movementY,.0022);
 });
+// going full screen can drop the mouse lock, so take it again
+document.addEventListener('fullscreenchange',()=>{if(running&&!document.pointerLockElement)lock();});
+document.addEventListener('pointerlockerror',()=>{if(running)say('Click the game to control the mouse',2);});
 document.documentElement.addEventListener('mouseleave',()=>mouseX=null);
 addEventListener('wheel',e=>{if(running&&e.deltaY)equip((gun+(e.deltaY>0?1:GUNS.length-1))%GUNS.length);},{passive:true});
 addEventListener('contextmenu',e=>e.preventDefault());
