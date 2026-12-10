@@ -1794,4 +1794,261 @@ function pause(){
   stickX=stickY=0; $('chatbox').style.display='none';
   $('sub').textContent=net?'Menu open. Online games cannot be paused, so find cover!':'Paused';
   $('play').textContent='RESUME'; $('menu').style.display='flex'; renderQuests();
-  if(document.pointerLockElement&&document.exitPoint
+  if(document.pointerLockElement&&document.exitPointerLock)document.exitPointerLock();
+}
+const portrait=matchMedia('(orientation: portrait)');
+function turned(){if(isTouch&&portrait.matches){if(editing)stopEdit();pause();}resize();}
+if(portrait.addEventListener)portrait.addEventListener('change',turned);
+$('play').onclick=()=>{
+  if(isTouch&&portrait.matches)return;
+  if(!ac){const A=window.AudioContext||window.webkitAudioContext;if(A)ac=new A();}
+  if(ac)ac.resume();
+  if(over)reset();
+  document.activeElement.blur();
+  waiting=null; $('keypanel').style.display='none';
+  running=true; $('menu').style.display='none'; lock();
+  if(autoFull)goFull();
+};
+
+/* ----- full screen ----- */
+// browsers only allow this after a click or tap, never by itself when the page opens
+const page=document.documentElement;
+const enterFull=page.requestFullscreen||page.webkitRequestFullscreen;
+const isFull=()=>!!(document.fullscreenElement||document.webkitFullscreenElement);
+let autoFull=true;
+try{autoFull=localStorage.getItem('sharpstrike_full')!=='0';}catch(e){}
+function keepSideways(){
+  try{if(isTouch&&screen.orientation&&screen.orientation.lock)screen.orientation.lock('landscape').catch(()=>{});}catch(e){}
+}
+function goFull(){
+  if(!enterFull)return;
+  if(isFull()){keepSideways();return;}
+  try{const p=enterFull.call(page,{navigationUI:'hide'});if(p&&p.then)p.then(keepSideways).catch(()=>{});}catch(e){}
+}
+function toggleFull(){
+  autoFull=!isFull(); // if you leave full screen with this button, the game stops forcing it
+  try{localStorage.setItem('sharpstrike_full',autoFull?'1':'0');}catch(e){}
+  if(autoFull)goFull();
+  else{const out=document.exitFullscreen||document.webkitExitFullscreen;if(out)try{const p=out.call(document);if(p&&p.catch)p.catch(()=>{});}catch(e){}}
+}
+function fullLabel(){$('full').textContent=isFull()?'EXIT FULL SCREEN':'FULL SCREEN';resize();}
+$('full').onclick=toggleFull;
+$('bFull').addEventListener('click',()=>{if(!editing)toggleFull();});
+document.addEventListener('fullscreenchange',fullLabel);
+document.addEventListener('webkitfullscreenchange',fullLabel);
+if(!enterFull){ // for example iPhone Safari
+  $('full').style.display=$('bFull').style.display='none';
+  if(isTouch)$('fullhint').textContent='For full screen on iPhone: tap Share, then "Add to Home Screen", and open the game from there.';
+}
+// the first click or tap anywhere switches to full screen
+addEventListener('click',e=>{if(autoFull&&e.target.id!=='full'&&e.target.id!=='bFull')goFull();},{once:true,capture:true});
+fullLabel();
+document.addEventListener('pointerlockchange',()=>{if(!document.pointerLockElement)pause();});
+addEventListener('blur',pause);
+
+/* ----- key binds (desktop) ----- */
+const ACTIONS=[['forward','Move forward','KeyW'],['back','Move back','KeyS'],['left','Move left','KeyA'],['right','Move right','KeyD'],
+  ['jump','Jump','Space'],['slide','Slide','ShiftLeft'],['fire','Shoot','Mouse0'],['aim','Aim / scope','Mouse2'],['reload','Reload','KeyR'],
+  ['nade','Grenade','KeyG'],['knife','Knife','KeyF'],['last','Last gun','KeyQ'],['pause','Pause','KeyP'],['score','Scoreboard','Tab'],
+  ['gun0','Rifle','Digit1'],['gun1','SMG','Digit2'],['gun2','Shotgun','Digit3'],['gun3','Sniper','Digit4'],['gun4','Pistol','Digit5'],
+  ['chat0','Say: Help!','KeyZ'],['chat1','Say: Nice shot!','KeyX'],['chat2','Say: Follow me','KeyC'],['chat3','Say: Enemy here!','KeyV']];
+const MOVES={forward:'KeyW',back:'KeyS',left:'KeyA',right:'KeyD',jump:'Space'}; // names the movement code reads
+const defaults=()=>Object.fromEntries(ACTIONS.map(a=>[a[0],a[2]]));
+let binds=defaults(), waiting=null;
+try{const v=JSON.parse(localStorage.getItem('sharpstrike_keys'));if(v)for(const a of ACTIONS)if(typeof v[a[0]]==='string')binds[a[0]]=v[a[0]];}catch(e){}
+function keyName(c){
+  const names={Mouse0:'Left click',Mouse1:'Middle click',Mouse2:'Right click',Space:'Space',ShiftLeft:'Shift',ShiftRight:'Right Shift',ArrowUp:'↑',ArrowDown:'↓',ArrowLeft:'←',ArrowRight:'→'};
+  return names[c]||c.replace(/^Key|^Digit/,'').replace('Numpad','Num ');
+}
+function showKeys(){
+  const list=$('keylist'); list.textContent='';
+  for(const [id,label] of ACTIONS){
+    const row=document.createElement('div'), name=document.createElement('span'), b=document.createElement('button');
+    name.textContent=label; b.textContent=waiting===id?'Press...':keyName(binds[id]); b.dataset.act=id;
+    if(waiting===id)b.className='wait';
+    b.onclick=()=>{waiting=id;$('keymsg').textContent='Press a new key or mouse button for "'+label+'" (Esc cancels)';showKeys();};
+    row.append(name,b); list.appendChild(row);
+  }
+  [...$('bar').children].forEach((el,i)=>el.textContent=(isTouch?'':keyName(binds['gun'+i])+' ')+GUNS[i].name);
+  [...$('pick').children].forEach((el,i)=>el.textContent=(isTouch?'':keyName(binds['gun'+i])+' ')+GUNS[i].name);
+  const k=id=>keyName(binds[id]);
+  $('help').textContent=isTouch?'Left stick to move · swipe the right side to look · buttons to act'
+    :`Move ${k('forward')} ${k('left')} ${k('back')} ${k('right')} · Shoot ${k('fire')} · Aim ${k('aim')} · Jump ${k('jump')} · Slide ${k('slide')} · Reload ${k('reload')} · Grenade ${k('nade')} · Knife ${k('knife')} · Pause ${k('pause')} or Esc`;
+}
+function assign(code){
+  const id=waiting; waiting=null;
+  if(code!=='Escape'){
+    if(/^(Control|Alt|Meta|F\d)/.test(code)){$('keymsg').textContent='That key is used by the browser. Pick another.';showKeys();return;}
+    const other=ACTIONS.find(a=>a[0]!==id&&binds[a[0]]===code);
+    if(other)binds[other[0]]=binds[id]; // swap, so two actions never share a key
+    binds[id]=code;
+    $('keymsg').textContent=other?'Saved. "'+other[1]+'" is now '+keyName(binds[other[0]]):'Saved.';
+    try{localStorage.setItem('sharpstrike_keys',JSON.stringify(binds));}catch(e){}
+  } else $('keymsg').textContent='Cancelled.';
+  showKeys();
+}
+function actionFor(code){
+  const a=ACTIONS.find(a=>binds[a[0]]===code);
+  if(a)return a[0];
+  return code==='ShiftRight'&&binds.slide==='ShiftLeft'?'slide':null;
+}
+function press(act,repeat){
+  if(MOVES[act]){keys[MOVES[act]]=true;return;}
+  if(!running||repeat)return;
+  if(act==='fire')firing=true;
+  else if(act==='aim')aiming=true;
+  else if(act==='slide')slide();
+  else if(act==='reload')reload();
+  else if(act==='nade')throwNade();
+  else if(act==='knife')knife();
+  else if(act==='last')equip(lastGun);
+  else if(act==='pause')pause();
+  else if(act==='score')sbHold=true;
+  else if(act.startsWith('gun'))equip(+act.slice(3));
+  else if(act.startsWith('chat'))chat(+act.slice(4));
+}
+function release(act){
+  if(MOVES[act])keys[MOVES[act]]=false;
+  else if(act==='fire')firing=false;
+  else if(act==='aim')aiming=false;
+  else if(act==='score')sbHold=false;
+}
+addEventListener('keydown',e=>{
+  if(waiting){e.preventDefault();assign(e.code);return;}
+  if(e.target.tagName==='INPUT')return;
+  if(e.code==='Escape'){if(editing)stopEdit();pause();return;}
+  if(e.code==='ArrowLeft')keys.turnL=true;
+  if(e.code==='ArrowRight')keys.turnR=true;
+  const act=actionFor(e.code);
+  if(act){if(running)e.preventDefault();press(act,e.repeat);}
+});
+addEventListener('keyup',e=>{if(e.code==='ArrowLeft')keys.turnL=false;if(e.code==='ArrowRight')keys.turnR=false;const act=actionFor(e.code);if(act)release(act);});
+addEventListener('mousedown',e=>{
+  if(waiting&&e.button<3){e.preventDefault();assign('Mouse'+e.button);return;}
+  if(isTouch||!running||e.target!==canvas)return;
+  e.preventDefault();
+  if(!document.pointerLockElement)lock();
+  const act=actionFor('Mouse'+e.button); if(act)press(act,false);
+},true);
+addEventListener('mouseup',e=>{if(isTouch)return;const act=actionFor('Mouse'+e.button);if(act)release(act);});
+$('editKeys').onclick=()=>{
+  const p=$('keypanel'), open=p.style.display!=='flex';
+  p.style.display=open?'flex':'none'; waiting=null; $('keymsg').textContent='Click an action, then press the new key.'; showKeys();
+  if(open)p.scrollIntoView({block:'nearest'});
+};
+$('kClose').onclick=()=>{waiting=null;$('keypanel').style.display='none';showKeys();};
+$('kReset').onclick=()=>{binds=defaults();waiting=null;try{localStorage.removeItem('sharpstrike_keys');}catch(e){}$('keymsg').textContent='Keys reset to default.';showKeys();};
+showKeys();
+
+function look(dx,dy,s){
+  if(!running)return;
+  const k=s*sens*(aiming?GUNS[gun].fov/1.3:1);
+  P.yaw-=dx*k; P.pit=Math.max(-1.5,Math.min(1.5,P.pit-dy*k));
+}
+let lastTouch=-1e9;
+addEventListener('touchstart',()=>lastTouch=performance.now(),{passive:true});
+addEventListener('mousemove',e=>{
+  if(performance.now()-lastTouch<800)return; // a finger tap, not a real mouse
+  mouseX=e.clientX;
+  if(Math.abs(e.movementX)>400||Math.abs(e.movementY)>400)return; // skip sudden browser glitch jumps
+  look(e.movementX,e.movementY,.0022);
+});
+// going full screen can drop the mouse lock, so take it again
+document.addEventListener('fullscreenchange',()=>{if(running&&!document.pointerLockElement)lock();});
+document.addEventListener('pointerlockerror',()=>{if(running)say('Click the game to control the mouse',2);});
+document.documentElement.addEventListener('mouseleave',()=>mouseX=null);
+addEventListener('wheel',e=>{if(running&&e.deltaY){const k=loadout.indexOf(gun);equip(loadout[(Math.max(0,k)+(e.deltaY>0?1:2))%3]);}},{passive:true});
+addEventListener('contextmenu',e=>e.preventDefault());
+
+/* ----- mobile layout editor ----- */
+const LAYOUT_IDS=['stick','bFire','bJump','bReload','bAim','bSlide','bNade','bKnife','bChat','bPause'];
+let layout={}, editing=false, picked=null, drag=null;
+try{layout=JSON.parse(localStorage.getItem('sharpstrike_layout'))||{};}catch(e){}
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const baseSize=id=>id==='stick'?120:id==='bFire'?84:id==='bPause'?44:64;
+function applyLayout(){
+  for(const id of LAYOUT_IDS){
+    const el=$(id), v=layout[id], st=el.style;
+    if(!Array.isArray(v)||!v.every(Number.isFinite)){st.left=st.top=st.right=st.bottom=st.transform='';continue;}
+    const half=baseSize(id)/2;
+    st.left=`calc(${clamp(v[0],.02,.98)*100}% - ${half}px)`; st.top=`calc(${clamp(v[1],.04,.96)*100}% - ${half}px)`;
+    st.right=st.bottom='auto'; st.transform=`scale(${clamp(v[2],.6,1.8)})`;
+  }
+}
+// current centre and size of a control, as parts of the screen
+function spotOf(id){
+  const r=$(id).getBoundingClientRect();
+  return [(r.left+r.width/2)/innerWidth,(r.top+r.height/2)/innerHeight,r.width/baseSize(id)];
+}
+function choose(id){
+  if(picked)$(picked).classList.remove('picked');
+  picked=id; if(id)$(id).classList.add('picked');
+}
+function startEdit(){
+  if(running)return;
+  editing=true; document.body.classList.add('editing');
+}
+function stopEdit(){
+  editing=false; drag=null; choose(null); document.body.classList.remove('editing');
+  try{localStorage.setItem('sharpstrike_layout',JSON.stringify(layout));}catch(e){}
+}
+for(const id of LAYOUT_IDS){
+  const el=$(id);
+  el.addEventListener('pointerdown',e=>{
+    if(!editing)return;
+    e.preventDefault(); e.stopImmediatePropagation(); el.setPointerCapture(e.pointerId);
+    choose(id); const v=spotOf(id);
+    layout[id]=v; drag={id,pid:e.pointerId,dx:v[0]-e.clientX/innerWidth,dy:v[1]-e.clientY/innerHeight};
+  });
+  el.addEventListener('pointermove',e=>{
+    if(!drag||drag.pid!==e.pointerId)return;
+    layout[id]=[clamp(e.clientX/innerWidth+drag.dx,.04,.96),clamp(e.clientY/innerHeight+drag.dy,.07,.93),layout[id][2]];
+    applyLayout();
+  });
+  for(const n of ['pointerup','pointercancel'])el.addEventListener(n,()=>drag=null);
+}
+function resizePicked(by){
+  if(!picked)return;
+  const v=layout[picked]||spotOf(picked);
+  v[2]=clamp(v[2]+by,.6,1.8); layout[picked]=v; applyLayout();
+}
+$('editLayout').onclick=startEdit;
+$('eSmall').onclick=()=>resizePicked(-.1);
+$('eBig').onclick=()=>resizePicked(.1);
+$('eReset').onclick=()=>{layout={};choose(null);applyLayout();};
+$('eDone').onclick=stopEdit;
+applyLayout();
+$('bPause').addEventListener('pointerdown',e=>{if(editing)return;e.preventDefault();pause();});
+
+// touch: each finger is tracked by its own id
+function hold(id,down,up){
+  const el=$(id);
+  el.addEventListener('pointerdown',e=>{e.preventDefault();el.setPointerCapture(e.pointerId);down();});
+  el.addEventListener('pointerup',up); el.addEventListener('pointercancel',up);
+}
+hold('bFire',()=>firing=true,()=>firing=false);
+hold('bJump',()=>keys.Space=true,()=>keys.Space=false);
+hold('bReload',()=>{if(running)reload();},()=>{});
+hold('bSlide',slide,()=>{});
+hold('bNade',throwNade,()=>{});
+hold('bKnife',knife,()=>{});
+hold('bChat',()=>{const c=$('chatbox');c.style.display=c.style.display==='flex'?'none':'flex';},()=>{});
+hold('bAim',()=>aiming=!aiming,()=>{});
+let stickId=null, lookId=null, lx=0, ly=0;
+function moveStick(e){
+  const r=$('stick').getBoundingClientRect();
+  let x=(e.clientX-r.left-r.width/2)/(r.width*.375), y=(e.clientY-r.top-r.height/2)/(r.height*.375);
+  const l=Math.hypot(x,y); if(l>1){x/=l;y/=l;}
+  stickX=x; stickY=y; $('knob').style.transform=`translate(${x*35}px,${y*35}px)`;
+}
+$('stick').addEventListener('pointerdown',e=>{stickId=e.pointerId;$('stick').setPointerCapture(stickId);moveStick(e);});
+$('stick').addEventListener('pointermove',e=>{if(e.pointerId===stickId)moveStick(e);});
+function endStick(e){if(e.pointerId!==stickId)return;stickId=null;stickX=stickY=0;$('knob').style.transform='';}
+$('stick').addEventListener('pointerup',endStick); $('stick').addEventListener('pointercancel',endStick);
+canvas.addEventListener('pointerdown',e=>{if(isTouch&&lookId===null){lookId=e.pointerId;lx=e.clientX;ly=e.clientY;canvas.setPointerCapture(lookId);}});
+canvas.addEventListener('pointermove',e=>{if(e.pointerId===lookId){look(e.clientX-lx,e.clientY-ly,.006);lx=e.clientX;ly=e.clientY;}});
+function endLook(e){if(e.pointerId===lookId)lookId=null;}
+canvas.addEventListener('pointerup',endLook); canvas.addEventListener('pointercancel',endLook);
+</script>
+</body>
+</html>
