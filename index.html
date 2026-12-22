@@ -153,7 +153,7 @@ body:not(.touch) #editLayout{display:none}
   <div id="online">
     <b>PLAY WITH FRIENDS</b>
     <input id="name" maxlength="10" placeholder="Your name">
-    <select id="mode"><option value="dm">Deathmatch</option><option value="tdm">Team Deathmatch</option><option value="dom">Domination</option></select>
+    <select id="mode"><option value="dm">Deathmatch</option><option value="tdm">Team Deathmatch</option><option value="dom">Domination</option><option value="coop">Co-op vs Bots (team up)</option></select>
     <button id="host">CREATE ROOM</button>
     <input id="code" maxlength="5" placeholder="Room code">
     <button id="join">JOIN</button>
@@ -739,18 +739,23 @@ function reset(){
 const SPAWNS=[[-26,-27],[26,-27],[-26,27],[26,27],[0,-27],[-28,-2],[28,2],[8,-27]];
 function nextWave(){
   wave++;
-  const far=SPAWNS.filter(s=>Math.hypot(s[0]-P.x,s[1]-P.z)>22);
-  const n=Math.min(2+wave,10)-(wave%5===0?3:0);
+  const np=net?1+net.conns.length:1;
+  const ps=[{x:P.x,z:P.z}]; if(net)for(const b of bots)if(!b.ai)ps.push(b);
+  let far=SPAWNS.filter(s=>ps.every(p=>Math.hypot(s[0]-p.x,s[1]-p.z)>22)); if(!far.length)far=SPAWNS;
+  let n=Math.min(2+wave,10)-(wave%5===0?3:0);
+  if(np>1)n=Math.min(18,Math.ceil(n*(1+.6*(np-1))));
+  const mk=o=>{const b=Object.assign({ai:true,name:'Bot',yaw:0,seen:0,side:Math.random()<.5?1:-1,turn:0,dodge:0,see:false,step:Math.random()*6},o);if(net)b.id='ai'+(++net.aiId);return b;};
   for(let i=0;i<n;i++){
     const s=far[i%far.length];
-    bots.push({x:s[0]+(Math.random()-.5)*2,z:s[1]+(Math.random()-.5)*2,hp:100,yaw:0,cool:1+Math.random(),seen:0,side:Math.random()<.5?1:-1,turn:0,dodge:0,see:false,step:Math.random()*6});
+    bots.push(mk({x:s[0]+(Math.random()-.5)*2,z:s[1]+(Math.random()-.5)*2,hp:100,cool:1+Math.random()}));
   }
   if(wave%5===0){
-    const s=far[0];
-    bots.push({x:s[0],z:s[1],hp:900+wave*40,max:900+wave*40,boss:true,scale:1.5,yaw:0,cool:2,seen:0,side:1,turn:0,dodge:0,see:false,step:0});
+    const s=far[0], hp=Math.round((900+wave*40)*(1+.5*(np-1)));
+    bots.push(mk({x:s[0],z:s[1],hp,max:hp,boss:true,scale:1.5,cool:2,side:1,step:0}));
   }
   qAdd('wave',wave,true);
   say(wave%5===0?'BOSS WAVE '+wave:'WAVE '+wave,2);
+  if(net){sendAll({t:'wv',w:wave}); if(net.dead<=0)P.hp=Math.min(100,P.hp+30);}
 }
 function reload(){
   const g=GUNS[gun];
@@ -796,7 +801,7 @@ function shoot(){
     if(hurtEnemy(target,dealt,head)){got++;gotHead=gotHead||head;}
   }
   if(made.length)sendAll({t:'m',id:net&&net.id,list:made});
-  for(const [b,dmg] of owed){net.src=net.src||{};net.src[b.id]={s:'g'+gun,h:headHit};sendAll({t:'h',id:net.id,to:b.id,dmg});}
+  for(const [b,dmg] of owed){if(b.ai){aiHit(b,dmg,headHit);continue;} net.src=net.src||{};net.src[b.id]={s:'g'+gun,h:headHit};sendAll({t:'h',id:net.id,to:b.id,dmg});}
   if(hit)beep(headHit?1200:700,.06,.1);
   if(hit)say('-'+Math.round(total)+(got?'  '+(got>1?got+' KILLS':gotHead?'HEADSHOT':'KILL'):''),.7);
   P.pit=Math.min(1.5,P.pit+g.kick*(aiming?.5:1));
@@ -859,19 +864,29 @@ function movePlayer(dt){
 
 // bots stay on the ground floor and keep out of the stairways
 const botFree=(x,z)=>!hits(x,0,z,.45,1.9)&&!(Math.abs(x)>7.7&&Math.abs(x)<13.4&&Math.abs(z)>21.6&&Math.abs(z)<25.4);
+function aiTargets(){
+  const t=[];
+  if(!net||net.dead<=0)t.push({me:1,x:P.x,y:P.y,z:P.z,eye:P.eye,slide:P.slide>0});
+  if(net)for(const b of bots)if(!b.ai&&b.hp>0)t.push({id:b.id,x:b.x,y:b.y||0,z:b.z,eye:b.slide?.85:1.6,slide:!!b.slide});
+  return t;
+}
 function updateBots(dt){
+  const tg=aiTargets(); if(!tg.length)return;
   for(let i=0;i<bots.length;i++){
     const b=bots[i];
-    const dx=P.x-b.x, dz=P.z-b.z, dist=Math.hypot(dx,dz)||1;
+    if(net&&!b.ai)continue;
+    let T=tg[0],bd=1e9;
+    for(const t of tg){const d=Math.hypot(t.x-b.x,t.z-b.z);if(d<bd){bd=d;T=t;}}
+    const dx=T.x-b.x, dz=T.z-b.z, dist=Math.hypot(dx,dz)||1;
     b.yaw=Math.atan2(-dx,-dz);
-    const eye=[b.x,1.7,b.z], to=[dx,P.y+P.eye-.2-1.7,dz], l=Math.hypot(to[0],to[1],to[2]);
+    const eye=[b.x,1.7,b.z], to=[dx,T.y+T.eye-.2-1.7,dz], l=Math.hypot(to[0],to[1],to[2]);
     const dir=[to[0]/l,to[1]/l,to[2]/l];
     b.see=wallDist(eye,dir)>l;
     b.turn-=dt; if(b.turn<=0){b.turn=1+Math.random()*2;b.side*=-1;}
     let mx=dx/dist, mz=dz/dist;
     if(b.see&&dist<14){ mx=-dz/dist*b.side; mz=dx/dist*b.side; }
     if(b.dodge>0){ b.dodge-=dt; mx=-dz/dist*b.side; mz=dx/dist*b.side; }
-    for(const o of bots){ if(o===b)continue; const ox=b.x-o.x, oz=b.z-o.z, od=Math.hypot(ox,oz); if(od<1.2&&od>0){mx+=ox/od;mz+=oz/od;} }
+    for(const o of bots){ if(o===b||(net&&!o.ai))continue; const ox=b.x-o.x, oz=b.z-o.z, od=Math.hypot(ox,oz); if(od<1.2&&od>0){mx+=ox/od;mz+=oz/od;} }
     const sp=Math.min(2.4+wave*.15,4.2)*dt;
     let stuck=false; const px=b.x, pz=b.z;
     if(botFree(b.x+mx*sp,b.z))b.x+=mx*sp; else stuck=true;
@@ -883,23 +898,62 @@ function updateBots(dt){
     if(b.see&&b.seen>.5&&b.cool<=0){
       b.cool=Math.max(.6,1.5-wave*.08)+Math.random()*.5;
       {const [v,pan]=spot(b.x,b.z,50);gunSound(0,v*.55,pan);}
-      const hitMe=Math.random()<Math.max(.2,.8-dist*.015)*(P.slide>0?.4:1);
+      const hitMe=Math.random()<Math.max(.2,.8-dist*.015)*(T.slide?.4:1);
       const miss=hitMe?0:(Math.random()<.5?-1:1)*(.5+Math.random()*.6); // misses fly past you
-      tracer([b.x-Math.sin(b.yaw)*.8,1.28,b.z-Math.cos(b.yaw)*.8],[P.x-dir[2]*miss,P.y+P.eye-.35,P.z+dir[0]*miss]);
+      const ta=[b.x-Math.sin(b.yaw)*.8,1.28,b.z-Math.cos(b.yaw)*.8], tb=[T.x-dir[2]*miss,T.y+T.eye-.35,T.z+dir[0]*miss];
+      tracer(ta,tb); if(net)sendAll({t:'f',id:'ai',a:ta,b:tb,g:0});
       if(hitMe){
-        hitFrom(b.x,b.z);
-        P.hp-=(b.boss?18:7)+Math.min(wave,8); P.hurt=.6; P.lastHit=0;
+        const dmg=(b.boss?18:7)+Math.min(wave,8);
+        if(T.me){hitFrom(b.x,b.z);P.hp-=dmg;P.hurt=.6;P.lastHit=0;if(net&&P.hp<=0&&net.dead<=0)die('ai');}
+        else{const c=net.conns.find(c=>c.peer===T.id);if(c&&c.open)c.send({t:'h',to:T.id,id:'ai',dmg,bx:b.x,bz:b.z});}
       }
     }
   }
 }
+/* ---------- co-op (host runs the bots, everyone fights them together) ---------- */
+function aiHit(b,dmg,head){
+  if(net.isHost)aiDamage(b,dmg,head,net.id,killSrc);
+  else{const c=net.conns[0];if(c&&c.open)c.send({t:'bh',i:b.id,dmg,head:!!head,s:killSrc});}
+}
+function aiDamage(b,dmg,head,by,src){
+  if(!bots.includes(b)||b.hp<=0)return;
+  b.hp-=dmg; b.seen=1;
+  if(b.hp<=0)aiKilled({i:b.id,by,head:!!head,s:src,boss:!!b.boss},true);
+}
+function aiKilled(m,send){
+  const b=bots.find(x=>x.id===m.i&&x.ai);
+  if(b){bots.splice(bots.indexOf(b),1);b.fall=.001;corpses.push(b);}
+  if(send)sendAll({t:'bk',i:m.i,by:m.by,head:m.head,s:m.s,boss:m.boss});
+  addFeed(nameOf(m.by)+' ▸ '+(m.boss?'BOSS':'Bot')+(m.head?' (headshot)':''));
+  if(m.by===net.id){
+    net.k++; score+=m.boss?1000:m.head?200:100; addCoins(m.boss?100:m.head?15:10);
+    credit(/^(g[0-4]|knife|nade)$/.test(m.s)?m.s:'g0',m.head); if(m.boss)qAdd('boss',1);
+    say(m.boss?'BOSS DOWN!':m.head?'HEADSHOT':'KILL',.8);
+  }
+}
+function onWipe(w){
+  say('TEAM WIPED! You reached wave '+w,4); addFeed('Team wiped on wave '+w);
+  bots=bots.filter(b=>!b.ai); corpses=[]; wave=0; net.dead=0; respawn();
+  if(net.isHost)net.waveWait=4;
+}
+function coopStep(dt){
+  updateBots(dt);
+  if(!bots.some(b=>b.ai)){net.waveWait-=dt;if(net.waveWait<=0){nextWave();net.waveWait=4;}}
+  net.bt-=dt;
+  if(net.bt<=0){
+    net.bt=.1;
+    sendAll({t:'bt',w:wave,l:bots.filter(b=>b.ai).map(b=>[b.id,+b.x.toFixed(2),+b.z.toFixed(2),+b.yaw.toFixed(2),Math.round(b.hp),b.boss?1:0,b.max||100])});
+  }
+  if(net.dead>0&&!bots.some(b=>!b.ai&&b.hp>0)){sendAll({t:'wipe',w:wave});onWipe(wave);}
+}
 
 /* ---------- online play (players connect to the room creator) ---------- */
 const PREFIX='sharpstrike-room-', WIN=20, TEAMWIN=40, DOMWIN=100, MATCH=300, MAXP=6;
-const MODE_NAMES={dm:'DEATHMATCH',tdm:'TEAM DEATHMATCH',dom:'DOMINATION'};
+const MODE_NAMES={dm:'DEATHMATCH',tdm:'TEAM DEATHMATCH',dom:'DOMINATION',coop:'CO-OP'};
 const ZONES=[[0,-19],[0,0],[0,19]], ZR=4;
 function modeText(m){
-  return m==='dm'?'Deathmatch: first to '+WIN+' kills, or the most kills in 5 minutes.'
+  return m==='coop'?'Co-op: you and your friends are one team against waves of bots. Revive by respawning, survive as long as you can!'
+   :m==='dm'?'Deathmatch: first to '+WIN+' kills, or the most kills in 5 minutes.'
    :m==='tdm'?'Team Deathmatch: RED vs BLUE, first team to '+TEAMWIN+' kills, or the most kills in 5 minutes.'
    :'Domination: stand in zones A, B and C to capture them. First team to '+DOMWIN+' points wins.';
 }
@@ -941,7 +995,7 @@ function startNet(isHost){
   const fail=t=>{if(net&&net.peer)net.peer.destroy(); net=null; $('host').disabled=$('join').disabled=false; netStatus(t);};
   loadPeer().then(()=>{
     const peer=isHost?new Peer(PREFIX+code):new Peer();
-    net={peer,isHost,code,conns:[],players:{},name:myName,k:0,d:0,send:0,dead:0,ready:false,id:null,mode:isHost?$('mode').value:'dm',teams:isHost&&$('mode').value!=='dm',tm:0,cfg:0,pause:0,left:MATCH,zones:ZONES.map(()=>({v:0,own:null})),pts:[0,0],tick:0,st:0,pi:0,ping:0,showSb:0};
+    net={peer,isHost,code,conns:[],players:{},name:myName,k:0,d:0,send:0,dead:0,ready:false,id:null,mode:isHost?$('mode').value:'dm',teams:isHost&&['tdm','dom'].includes($('mode').value),tm:0,cfg:0,waveWait:2,bt:0,aiId:0,pause:0,left:MATCH,zones:ZONES.map(()=>({v:0,own:null})),pts:[0,0],tick:0,st:0,pi:0,ping:0,showSb:0};
     const timer=setTimeout(()=>{if(net&&!net.ready)fail(net.id?'Error: the room did not answer. Check the code, or try another network.':'Error: the connection server did not answer. Open the game from your GitHub link, or try another network.');},15000);
     const ready=()=>{
       clearTimeout(timer); net.ready=true; reset(); over=false;
@@ -975,12 +1029,13 @@ function onData(m,c){
   if(!net||!net.ready||!m||typeof m!=='object')return;
   if(net.isHost){
     if(m.t==='po'){c.ping=Math.round(Math.max(0,Math.min(2000,performance.now()-num(m.ts,0,1e12))));return;}
-    if(['cfg','win','st','pi'].includes(m.t))return; // only the host may send these
+    if(m.t==='bh'){const b=bots.find(x=>x.id===m.i&&x.ai); if(b&&net.mode==='coop')aiDamage(b,num(m.dmg,0,300),!!m.head,c.peer,/^(g[0-4]|knife|nade)$/.test(m.s)?m.s:'g0'); return;}
+    if(['cfg','win','st','pi','bt','bk','wv','wipe'].includes(m.t))return; // only the host may send these
     m.id=c.peer; sendAll(m,c);
   } // the host passes messages on to everyone else
   if(m.t==='cfg'){ // room settings from the host
     const id=num(m.map,0,MAPS.length-1)|0, first=!net.gotCfg;
-    net.gotCfg=true; net.mode=['dm','tdm','dom'].includes(m.mode)?m.mode:'dm'; net.teams=net.mode!=='dm'; net.tm=m.tm===1?1:0;
+    net.gotCfg=true; net.mode=['dm','tdm','dom','coop'].includes(m.mode)?m.mode:'dm'; net.teams=net.mode==='tdm'||net.mode==='dom'; net.tm=m.tm===1?1:0;
     if(id!==mapId){setMap(id);respawn();} else if(first)mapMarks();
     return;
   }
@@ -1012,13 +1067,29 @@ function onData(m,c){
     if(m.to!==net.id||net.dead>0||over)return;
     if(net.players[m.id]&&friendly(net.players[m.id]))return;
     P.hp-=num(m.dmg,0,240); P.hurt=.6; P.lastHit=0;
-    const from=net.players[m.id]; if(from)hitFrom(from.tx,from.tz,m.id);
+    const from=net.players[m.id]; if(from)hitFrom(from.tx,from.tz,m.id); else if(m.id==='ai'&&Number.isFinite(m.bx)&&Number.isFinite(m.bz))hitFrom(m.bx,m.bz);
     if(P.hp<=0)die(m.id);
   } else if(m.t==='dead'){
     addFeed(m.by===m.id?nameOf(m.id)+' blew up':nameOf(m.by)+' ▸ '+nameOf(m.id));
     if(m.by===net.id){net.k++;score+=100;addCoins(15);say('YOU KILLED '+nameOf(m.id),1.5);
       const sr=(net.src&&net.src[m.id])||{s:'g0',h:false}; credit(sr.s,sr.h);}
   } else if(m.t==='win') newMatch(cleanName(m.name));
+  else if(m.t==='bt'&&!net.isHost&&net.mode==='coop'){
+    wave=num(m.w,0,9999)|0; const seen=new Set();
+    for(const a of (Array.isArray(m.l)?m.l.slice(0,30):[])){
+      if(!Array.isArray(a))continue;
+      const id=String(a[0]).slice(0,12); seen.add(id);
+      let b=bots.find(x=>x.id===id&&x.ai);
+      if(!b){b={id,ai:true,name:'Bot',x:num(a[1],-HALF,HALF),y:0,z:num(a[2],-HALF,HALF),yaw:num(a[3],-1e6,1e6),step:Math.random()*6,fall:0,boss:!!a[5],scale:a[5]?1.5:1,hp:100};b.tx=b.x;b.tz=b.z;b.ty=0;b.tyaw=b.yaw;bots.push(b);}
+      b.tx=num(a[1],-HALF,HALF); b.tz=num(a[2],-HALF,HALF); b.tyaw=num(a[3],-1e6,1e6); b.hp=num(a[4],0,99999); b.max=num(a[6],1,99999);
+    }
+    for(let i=bots.length-1;i>=0;i--){const b=bots[i];if(b.ai&&!seen.has(b.id)){bots.splice(i,1);b.fall=.001;corpses.push(b);}}
+  } else if(m.t==='bk'&&!net.isHost){
+    aiKilled({i:String(m.i).slice(0,12),by:String(m.by).slice(0,40),head:!!m.head,s:String(m.s||''),boss:!!m.boss},false);
+  } else if(m.t==='wv'&&!net.isHost){
+    wave=num(m.w,0,9999)|0; qAdd('wave',wave,true); say(wave%5===0?'BOSS WAVE '+wave:'WAVE '+wave,2);
+    if(net.dead<=0)P.hp=Math.min(100,P.hp+30);
+  } else if(m.t==='wipe'&&!net.isHost) onWipe(num(m.w,0,9999)|0);
   
   else if(m.t==='st'&&!net.isHost){
     net.left=num(m.left,0,MATCH);
@@ -1059,6 +1130,7 @@ function stepZones(dt){
   if(net.tick>=1){net.tick-=1;for(const z of net.zones)if(z.own!==null)net.pts[z.own]++;}
 }
 function pickWinner(timeUp){
+  if(net.mode==='coop')return null;
   if(net.mode==='dm'){
     const all=[{n:net.name,k:net.k},...Object.values(net.players).map(p=>({n:p.name||'Player',k:p.k||0}))].sort((a,b)=>b.k-a.k);
     if(all[0].k>=WIN||(timeUp&&all[0].k>0&&(all.length<2||all[0].k>all[1].k)))return all[0].n;
@@ -1084,6 +1156,7 @@ function respawn(){
 function netUpdate(dt){
   const t=Math.min(1,dt*14);
   for(const b of bots){
+    if(b.ai&&net.isHost)continue;
     const px=b.x,pz=b.z;
     b.x+=(b.tx-b.x)*t; b.y+=(b.ty-b.y)*t; b.z+=(b.tz-b.z)*t;
     b.yaw+=Math.atan2(Math.sin(b.tyaw-b.yaw),Math.cos(b.tyaw-b.yaw))*t;
@@ -1098,6 +1171,7 @@ function netUpdate(dt){
     if(net.pi<=0){net.pi=3;for(const c of net.conns)if(c.open)c.send({t:'pi',ts:performance.now()});}
     if(net.pause<=0){
       if(net.mode==='dom')stepZones(dt);
+      if(net.mode==='coop')coopStep(dt);
       const w=pickWinner(net.left<=0);
       if(w){sendAll({t:'win',name:w});newMatch(w);}
     }
@@ -1465,7 +1539,7 @@ function loop(now){
   // automatic anti-lag: lower the sharpness if FPS stays under 35
   slowTime=fps>0&&fps<35?slowTime+dt:0;
   if(slowTime>2&&renderScale>.55){renderScale=Math.max(.55,renderScale-.15);slowTime=0;resize();}
-  const h=net?`Players ${bots.length+1}<br>Kills ${net.k}<br>FPS ${fps}`:`Wave ${wave} · Enemies ${bots.length}<br>Score ${score} · Best ${Math.max(best,score)}<br>FPS ${fps}`;
+  const h=net&&net.mode==='coop'?`Wave ${wave} · Enemies ${bots.filter(b=>b.ai).length}<br>Kills ${net.k}<br>FPS ${fps}`:net?`Players ${bots.length+1}<br>Kills ${net.k}<br>FPS ${fps}`:`Wave ${wave} · Enemies ${bots.length}<br>Score ${score} · Best ${Math.max(best,score)}<br>FPS ${fps}`;
   const bt=net?boardText():''; if($('board').textContent!==bt)$('board').textContent=bt;
   if(h!==shown){$('info').innerHTML=h;shown=h;} // only touch the page when text changes
   $('hp').textContent='❤ '+Math.max(0,Math.ceil(P.hp));
@@ -1540,11 +1614,12 @@ function chat(i){
   if(net)sendAll({t:'c',id:net.id,i});
 }
 CHAT.forEach((t,i)=>{const el=document.createElement('button');el.textContent=t;el.addEventListener('pointerdown',e=>{e.preventDefault();chat(i);});$('chatbox').appendChild(el);});
-const nameOf=id=>net&&id===net.id?net.name:(net&&net.players[id]?net.players[id].name:'Player');
-const friendly=b=>!!(net&&net.teams&&b.tm===net.tm);
+const nameOf=id=>id==='ai'?'Bot':net&&id===net.id?net.name:(net&&net.players[id]?net.players[id].name:'Player');
+const friendly=b=>!!(net&&(net.mode==='coop'?!b.ai:(net.teams&&b.tm===net.tm)));
 
 /* ---------- damage to enemies (guns, knife and grenades) ---------- */
 function hurtEnemy(b,dmg,head){
+  if(net&&b.ai){aiHit(b,dmg,head);return false;}
   if(net){net.src=net.src||{};net.src[b.id]={s:killSrc,h:!!head};sendAll({t:'h',id:net.id,to:b.id,dmg});return false;}
   const i=bots.indexOf(b); if(i<0)return false;
   b.hp-=dmg; b.seen=1;
@@ -1664,7 +1739,7 @@ function drawMini(dt){
   });
   for(const b of bots){
     const mate=friendly(b);
-    if(net&&!mate&&!(b.shot>0))continue; // online enemies show only when they shoot
+    if(net&&!mate&&!(b.shot>0)&&!b.ai)continue; // online enemies show only when they shoot
     mc.fillStyle=mate?'#3af':'#f33'; mc.beginPath(); mc.arc(mx(b.x),mx(b.z),b.boss?4:2.5,0,7); mc.fill();
   }
   mc.save(); mc.translate(mx(P.x),mx(P.z)); mc.rotate(-P.yaw); mc.fillStyle='#ff0';
@@ -1678,7 +1753,7 @@ function drawTags(){
   const els=$('tags').children; let n=0;
   for(const b of bots){
     if(n>=8)break;
-    if(!net&&!b.boss)continue;
+    if((!net||b.ai)&&!b.boss)continue;
     const y=(b.y||0)+(b.slide?1.4:2.1)*(b.scale||1), m=lastVP;
     const cx=m[0]*b.x+m[4]*y+m[8]*b.z+m[12], cy=m[1]*b.x+m[5]*y+m[9]*b.z+m[13], w=m[3]*b.x+m[7]*y+m[11]*b.z+m[15];
     if(w<.5||Math.abs(cx)>w||Math.abs(cy)>w)continue;
@@ -1705,7 +1780,8 @@ function drawTimer(dt){
   timerWait-=dt; if(timerWait>0)return; timerWait=.2;
   const t=Math.max(0,Math.ceil(net.left)), RED='<span style="color:#ff7a6a">', BLUE='<span style="color:#6cf">';
   let h='<b>'+(t/60|0)+':'+String(t%60).padStart(2,'0')+'</b>';
-  if(net.mode==='tdm'){const s=teamSum();h+='  '+RED+'RED '+s[0]+'</span> : '+BLUE+s[1]+' BLUE</span>';}
+  if(net.mode==='coop')h='<b>WAVE '+wave+'</b>  Enemies '+bots.filter(b=>b.ai).length;
+  else if(net.mode==='tdm'){const s=teamSum();h+='  '+RED+'RED '+s[0]+'</span> : '+BLUE+s[1]+' BLUE</span>';}
   else if(net.mode==='dom')h+='  '+RED+'RED '+net.pts[0]+'</span> '+net.zones.map((z,i)=>'<span style="color:'+(z.own===0?'#ff7a6a':z.own===1?'#6cf':'#999')+'">'+'ABC'[i]+'</span>').join(' ')+' '+BLUE+net.pts[1]+' BLUE</span>';
   el.innerHTML=h; el.style.display='block';
 }
@@ -1716,7 +1792,7 @@ function drawSb(dt){
   const rows=[{name:net?net.name:'You',tm:net&&net.teams?net.tm:null,sc:score,k:net?net.k:kills,d:net?net.d:0,w:gun,ping:net?(net.isHost?0:net.ping):null,me:1}];
   if(net)for(const p of Object.values(net.players))rows.push({name:p.name||'Player',tm:net.teams?p.tm:null,sc:p.sc||0,k:p.k||0,d:p.d||0,w:p.w||0,ping:p.ping||0});
   rows.sort((a,b)=>b.sc-a.sc||b.k-a.k);
-  const title=net?MODE_NAMES[net.mode]+' · '+MAPS[mapId].name:'WAVE '+wave+' · '+MAPS[mapId].name;
+  const title=net?MODE_NAMES[net.mode]+(net.mode==='coop'?' · WAVE '+wave:'')+' · '+MAPS[mapId].name:'WAVE '+wave+' · '+MAPS[mapId].name;
   el.innerHTML='<h3>'+title+'</h3><table><tr><th>PLAYER</th><th>SCORE</th><th>K</th><th>D</th><th>WEAPON</th><th>PING</th></tr>'+
     rows.map(r=>'<tr class="'+(r.me?'me ':'')+(r.tm===0?'t0':r.tm===1?'t1':'')+'"><td>'+r.name+(r.me?' (you)':'')+'</td><td>'+r.sc+'</td><td>'+r.k+'</td><td>'+r.d+'</td><td>'+GUNS[r.w].name+'</td><td>'+(r.ping===null?'-':r.ping)+'</td></tr>').join('')+'</table>';
   el.style.display='block';
