@@ -43,6 +43,7 @@ canvas{display:block;width:100%;height:100%}
 #stats i{display:block;height:7px;background:#fff6;border-radius:4px}
 #stats .on{color:#ffb020}#stats .on i{background:#ffb020}
 #bSlide{right:200px;bottom:30px}
+#bAuto{right:290px;bottom:75px}
 #menu{justify-content:safe center;gap:10px}
 #online{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;align-items:center;max-width:560px}
 #online input{width:110px;padding:7px;border-radius:6px;border:0;font-weight:700;user-select:text;-webkit-user-select:text}
@@ -125,6 +126,7 @@ body:not(.touch) #editLayout{display:none}
 <div class="btn" id="bReload">RELOAD</div>
 <div class="btn" id="bAim">AIM</div>
 <div class="btn" id="bSlide">SLIDE</div>
+<div class="btn" id="bAuto">AUTO</div>
 <div id="bPause">❚❚</div>
 <div id="timer" class="hud"></div>
 <div id="sb"></div>
@@ -158,6 +160,7 @@ body:not(.touch) #editLayout{display:none}
   </div>
   <div id="net"></div>
   <button id="gfx"></button>
+  <button id="auto"></button>
   <div class="guns"><button id="full">FULL SCREEN</button></div>
   <div id="fullhint"></div>
   <div class="guns"><button id="editLayout">EDIT MOBILE LAYOUT</button><button id="editKeys">CHANGE PC KEYS</button></div>
@@ -1146,7 +1149,7 @@ function update(dt){
     if(keys.turnR&&!actionFor('ArrowRight'))P.yaw-=2.4*sens*dt;
   }
   const alive=!net||net.dead<=0, px=P.x, pz=P.z;
-  if(alive){ if(firing&&running)shoot(); movePlayer(dt); }
+  if(alive){ if(running&&(firing||(autoFire&&onTarget())))shoot(); movePlayer(dt); }
   else { net.dead-=dt; if(net.dead<=0)respawn(); }
   if(net)netUpdate(dt); else updateBots(dt);
   stepExtras(dt,px,pz);
@@ -1429,6 +1432,24 @@ function drawViewGun(asp){
   }
 }
 
+let autoFire=false; try{autoFire=localStorage.getItem('sharpstrike_auto')==='1';}catch(e){}
+const autoLabel=()=>{$('auto').textContent='AUTO SHOOT: '+(autoFire?'ON':'OFF');const b=$('bAuto');if(b)b.style.outline=autoFire?'3px solid #4f4':'';};
+function toggleAuto(){autoFire=!autoFire;try{localStorage.setItem('sharpstrike_auto',autoFire?'1':'0');}catch(e){}autoLabel();}
+$('auto').onclick=toggleAuto; autoLabel();
+function onTarget(){
+  if(!running||!bots.length)return false;
+  if(GUNS[gun].name==='SNIPER'&&!aiming)return false;
+  const o=[P.x,P.y+P.eye,P.z], d=dirFrom(P.yaw,P.pit), wd=wallDist(o,d), m=.08;
+  for(const b of bots){
+    if(b.hp<=0||b.dead||friendly(b))continue;
+    const k=b.scale||1,y=b.y||0,neck=(b.slide?.85:1.52)*k,top=(b.slide?1.2:1.88)*k;
+    const th=rayBox(o,d,[b.x-.17*k-m,y+neck,b.z-.17*k-m],[b.x+.17*k+m,y+top+m,b.z+.17*k+m]);
+    const tb=rayBox(o,d,[b.x-.34*k-m,y,b.z-.34*k-m],[b.x+.34*k+m,y+neck,b.z+.34*k+m]);
+    const t=Math.min(th,tb);
+    if(t<wd&&t<200)return true;
+  }
+  return false;
+}
 const gfxLabel=()=>$('gfx').textContent='GRAPHICS: '+(hq?'HIGH':'LOW (less lag)');
 $('gfx').onclick=()=>{hq=!hq;try{localStorage.setItem('sharpstrike_hq',hq?'1':'0');}catch(e){}gfxLabel();resize();render();};
 gfxLabel();
@@ -1448,7 +1469,7 @@ function loop(now){
   const bt=net?boardText():''; if($('board').textContent!==bt)$('board').textContent=bt;
   if(h!==shown){$('info').innerHTML=h;shown=h;} // only touch the page when text changes
   $('hp').textContent='❤ '+Math.max(0,Math.ceil(P.hp));
-  $('ammo').textContent=GUNS[gun].name+'  '+(P.reload>0?'--':P.mags[gun])+' | '+P.res[gun]+'  💣'+P.nades;
+  $('ammo').textContent=GUNS[gun].name+'  '+(P.reload>0?'--':P.mags[gun])+' | '+P.res[gun]+'  💣'+P.nades+(autoFire?'  AUTO':'');
   drawMini(dt); drawTags(); drawTimer(dt); drawSb(dt);
   $('hurt').style.opacity=P.hurt*.8;
   showArrows();
@@ -1849,7 +1870,7 @@ addEventListener('blur',pause);
 /* ----- key binds (desktop) ----- */
 const ACTIONS=[['forward','Move forward','KeyW'],['back','Move back','KeyS'],['left','Move left','KeyA'],['right','Move right','KeyD'],
   ['jump','Jump','Space'],['slide','Slide','ShiftLeft'],['fire','Shoot','Mouse0'],['aim','Aim / scope','Mouse2'],['reload','Reload','KeyR'],
-  ['nade','Grenade','KeyG'],['knife','Knife','KeyF'],['last','Last gun','KeyQ'],['pause','Pause','KeyP'],['score','Scoreboard','Tab'],
+  ['nade','Grenade','KeyG'],['knife','Knife','KeyF'],['last','Last gun','KeyQ'],['pause','Pause','KeyP'],['score','Scoreboard','Tab'],['auto','Auto shoot','KeyT'],
   ['gun0','Rifle','Digit1'],['gun1','SMG','Digit2'],['gun2','Shotgun','Digit3'],['gun3','Sniper','Digit4'],['gun4','Pistol','Digit5'],
   ['chat0','Say: Help!','KeyZ'],['chat1','Say: Nice shot!','KeyX'],['chat2','Say: Follow me','KeyC'],['chat3','Say: Enemy here!','KeyV']];
 const MOVES={forward:'KeyW',back:'KeyS',left:'KeyA',right:'KeyD',jump:'Space'}; // names the movement code reads
@@ -1904,6 +1925,7 @@ function press(act,repeat){
   else if(act==='last')equip(lastGun);
   else if(act==='pause')pause();
   else if(act==='score')sbHold=true;
+  else if(act==='auto')toggleAuto();
   else if(act.startsWith('gun'))equip(+act.slice(3));
   else if(act.startsWith('chat'))chat(+act.slice(4));
 }
@@ -1961,7 +1983,7 @@ addEventListener('wheel',e=>{if(running&&e.deltaY){const k=loadout.indexOf(gun);
 addEventListener('contextmenu',e=>e.preventDefault());
 
 /* ----- mobile layout editor ----- */
-const LAYOUT_IDS=['stick','bFire','bJump','bReload','bAim','bSlide','bNade','bKnife','bChat','bPause'];
+const LAYOUT_IDS=['stick','bFire','bJump','bReload','bAim','bSlide','bNade','bKnife','bChat','bPause','bAuto'];
 let layout={}, editing=false, picked=null, drag=null;
 try{layout=JSON.parse(localStorage.getItem('sharpstrike_layout'))||{};}catch(e){}
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
@@ -2031,6 +2053,7 @@ hold('bJump',()=>keys.Space=true,()=>keys.Space=false);
 hold('bReload',()=>{if(running)reload();},()=>{});
 hold('bSlide',slide,()=>{});
 hold('bNade',throwNade,()=>{});
+hold('bAuto',toggleAuto,()=>{});
 hold('bKnife',knife,()=>{});
 hold('bChat',()=>{const c=$('chatbox');c.style.display=c.style.display==='flex'?'none':'flex';},()=>{});
 hold('bAim',()=>aiming=!aiming,()=>{});
